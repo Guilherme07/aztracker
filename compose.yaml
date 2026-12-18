@@ -1,0 +1,34 @@
+# AzTracker, always on at http://localhost:4310
+#   start or update:  docker compose up -d
+#   after code edits: docker compose restart
+#   logs:             docker compose logs -f
+name: aztracker
+
+services:
+  aztracker:
+    image: node:24-alpine
+    container_name: aztracker
+    working_dir: /app
+    command: ["node", "server/index.js"]
+    user: node
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4310"
+    # The project folder, read-only: code and .env come straight from disk,
+    # and .env edits apply without a restart.
+    volumes:
+      - ./:/app:ro
+    # This PC only: never other devices on the network.
+    ports:
+      - "127.0.0.1:4310:4310"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4310/',{headers:{host:'localhost:4310'}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
