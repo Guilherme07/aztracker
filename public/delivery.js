@@ -1,4 +1,4 @@
-import { dayOfMonth, formatDay, formatMonth, h, svg, toDay, today, weekday } from './dom.js';
+import { addDays, dayOfMonth, formatDay, formatMonth, h, svg, toDay, today, weekday } from './dom.js';
 
 export const STATUS = {
   late: { label: 'Late', order: 0 },
@@ -13,24 +13,35 @@ const LEVELS = {
 };
 const ROW = 36;
 const HEADER = 52;
+const NEEDS_ATTENTION = ['late', 'atRisk', 'unscheduled'];
 
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Only epics and features have their own dates; stories follow their sprint. */
+export const canEdit = (item) => !item.external && (item.level === 'epic' || item.level === 'feature');
 
-export function headline(data) {
-  const total = data.dependencies.length;
+export function headline(view) {
+  const total = view.dependencies.length;
   if (!total) return 'No dependencies between these items yet';
-  const attention = data.dependencies.filter((d) => ['late', 'atRisk', 'unscheduled'].includes(d.status)).length;
-  if (!attention) return `All ${plural(total, 'dependency', 'dependencies')} are on track`;
-  return `${attention} of ${total} dependencies need attention`;
+  const now = view.dependencies.filter((d) => NEEDS_ATTENTION.includes(d.status)).length;
+  const was = view.dependencies.filter((d) => NEEDS_ATTENTION.includes(d.before)).length;
+  if (view.changed.length) {
+    const compared = now === was ? 'the same number as now' : `${now < was ? 'down' : 'up'} from ${was}`;
+    return `With your changes, ${now} of ${total} dependencies need attention, ${compared}`;
+  }
+  if (!now) return total === 1 ? 'The only dependency is on track' : `All ${total} dependencies are on track`;
+  return `${now} of ${total} dependencies need attention`;
 }
 
-/** The timeline: one row per item of the chosen level, grouped by project and parent. */
-export function timeline(data, level) {
+/**
+ * The timeline: one row per item of the chosen level, grouped by project and parent.
+ * `actions.edit(item)` opens the date editor; `actions.move(item, start, end)` records a drag.
+ */
+export function timeline(view, level, actions) {
   const config = LEVELS[level];
-  const byId = new Map(data.items.map((i) => [i.id, i]));
-  const shown = data.items.filter((i) => !i.external && config.shows.includes(i.level));
+  const byId = new Map(view.items.map((i) => [i.id, i]));
+  const shown = view.items.filter((i) => !i.external && config.shows.includes(i.level));
   const rows = [];
-  for (const project of data.projects) {
+  for (const project of view.projects) {
     const mine = shown.filter((i) => i.project === project.name);
     if (!mine.length) continue;
     rows.push({ kind: 'project', title: project.name });
@@ -42,29 +53,33 @@ export function timeline(data, level) {
       groups.get(key).items.push(item);
     }
     const byStart = (a, b) => (a.start ?? '9').localeCompare(b.start ?? '9') || a.title.localeCompare(b.title);
-    for (const group of [...groups.values()].sort((a, b) => (a.parent ? 0 : 1) - (b.parent ? 0 : 1) || byStart(a.parent ?? a.items[0], b.parent ?? b.items[0]))) {
+    const ordered = [...groups.values()].sort((a, b) => (a.parent ? 0 : 1) - (b.parent ? 0 : 1) || byStart(a.parent ?? a.items[0], b.parent ?? b.items[0]));
+    for (const group of ordered) {
       rows.push({ kind: 'group', title: group.parent?.title ?? config.orphan, item: group.parent });
       for (const item of group.items.sort(byStart)) rows.push({ kind: 'item', item });
     }
   }
-  if (!rows.length) return h('p', { className: 'empty' }, `The chosen projects have no ${config.label.toLowerCase()}.`);
+  if (!rows.length) return h('p', { className: 'empty panel' }, `The projects in this plan have no ${config.label.toLowerCase()}.`);
 
-  const scheduled = shown.filter((i) => i.start);
+  const onRows = rows.map((r) => r.item).filter(Boolean);
+  const dates = onRows.flatMap((i) => [i.start, i.end, i.original?.start, i.original?.end]).filter(Boolean).map(toDay);
   const now = today();
-  const first = Math.min(now, ...scheduled.map((i) => toDay(i.start)));
-  const last = Math.max(now, ...scheduled.map((i) => toDay(i.end)));
+  const first = Math.min(now, ...dates);
+  const last = Math.max(now, ...dates);
   const start = first - ((weekday(first) + 6) % 7); // back to Monday
-  const days = last - start + 1 + ((7 - weekday(last)) % 7) + 7;
+  const days = last - start + 1 + ((7 - weekday(last)) % 7) + 14;
 
-  const visible = new Set(rows.filter((r) => r.kind === 'item').map((r) => r.item.id));
-  const links = data.dependencies.filter((d) => visible.has(d.predecessor) && visible.has(d.successor));
-  const hidden = data.dependencies.length - links.length;
+  const visible = new Set(onRows.map((i) => i.id));
+  const links = view.dependencies.filter((d) => visible.has(d.predecessor) && visible.has(d.successor));
+  const hidden = view.dependencies.length - links.length;
 
   const scroller = h('div', { className: 'timeline' });
   const draw = () => {
     const label = scroller.clientWidth < 640 ? 150 : 280; // narrower item names on phones
     const dayWidth = Math.max(6, Math.max(scroller.clientWidth - label, 0) / days);
-    scroller.replaceChildren(grid(rows, links, { start, days, dayWidth, now, label }));
+    const scrollLeft = scroller.scrollLeft;
+    scroller.replaceChildren(grid(rows, links, { start, days, dayWidth, now, label, actions }));
+    scroller.scrollLeft = scrollLeft;
   };
   const resize = new ResizeObserver(() => (scroller.isConnected ? draw() : resize.disconnect()));
   resize.observe(scroller);
@@ -76,8 +91,9 @@ export function timeline(data, level) {
   return [h('section', { className: 'panel' }, scroller), note];
 }
 
-function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
+function grid(rows, links, { start, days, dayWidth, now, label: LABEL, actions }) {
   const x = (date) => (toDay(date) - start) * dayWidth;
+  const width = (from, to) => Math.max((toDay(to) - toDay(from) + 1) * dayWidth, 8);
   const trackWidth = days * dayWidth;
   const root = h('div', { className: 'grid' });
   root.style.width = `${LABEL + trackWidth}px`;
@@ -88,44 +104,37 @@ function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
   const months = h('div', { className: 'track months' });
   const weeks = h('div', { className: 'track weeks' });
   const lines = h('div', { className: 'gridlines' });
+  const place = (element, left) => { element.style.left = `${left}px`; return element; };
   for (let d = start; d < start + days; d++) {
-    const left = `${(d - start) * dayWidth}px`;
-    if (dayOfMonth(d) === 1 || d === start) {
-      const label = h('span', {}, formatMonth(d));
-      label.style.left = left;
-      months.append(label);
-    }
+    if (dayOfMonth(d) === 1 || d === start) months.append(place(h('span', {}, formatMonth(d)), (d - start) * dayWidth));
     if (weekday(d) === 1) {
-      const label = h('span', {}, String(dayOfMonth(d)));
-      label.style.left = left;
-      weeks.append(label);
-      const line = h('i');
-      line.style.left = left;
-      lines.append(line);
+      weeks.append(place(h('span', {}, String(dayOfMonth(d))), (d - start) * dayWidth));
+      lines.append(place(h('i'), (d - start) * dayWidth));
     }
   }
   root.append(h('div', { className: 'row head' }, h('div', { className: 'label' }), h('div', { className: 'track' }, months, weeks)));
 
   const position = new Map();
   rows.forEach((row, index) => {
+    const { item } = row;
     const label = row.kind === 'item'
-      ? h('div', { className: 'label item' }, h('a', { href: row.item.url, target: '_blank', rel: 'noreferrer', title: row.item.title }, row.item.title))
-      : h('div', { className: `label ${row.kind}` }, row.title);
+      ? h('div', { className: `label item${item.changed ? ' changed' : ''}` }, h('a', { href: item.url, target: '_blank', rel: 'noreferrer', title: item.title }, item.title))
+      : h('div', { className: `label ${row.kind}${item?.changed ? ' changed' : ''}` }, row.title);
     const track = h('div', { className: 'track' });
-    if (row.kind === 'item') {
-      const { item } = row;
+    if (item) {
       position.set(item.id, index);
+      if (item.changed && item.original.start) {
+        track.append(place(h('div', { className: 'ghost', title: `Before your change: ${formatDay(toDay(item.original.start))} – ${formatDay(toDay(item.original.end))}` }), x(item.original.start)));
+        track.lastChild.style.width = `${width(item.original.start, item.original.end)}px`;
+      }
       if (item.start) {
-        const bar = h('a', {
-          className: `bar s-${item.stateCategory ?? 'Proposed'}${item.dateSource === 'sprint' ? ' from-sprint' : ''}`,
-          href: item.url, target: '_blank', rel: 'noreferrer', title: describe(item),
-        }, h('span', {}, item.title));
-        bar.dataset.id = item.id;
-        bar.style.left = `${x(item.start)}px`;
-        bar.style.width = `${Math.max((toDay(item.end) - toDay(item.start) + 1) * dayWidth, 8)}px`;
+        const bar = makeBar(item, row.kind === 'group', actions, dayWidth);
+        place(bar, x(item.start)).style.width = `${width(item.start, item.end)}px`;
         track.append(bar);
-      } else {
-        track.append(h('span', { className: 'unplanned' }, 'Not scheduled'));
+      } else if (row.kind === 'item') {
+        track.append(canEdit(item)
+          ? h('button', { type: 'button', className: 'unplanned link-button', onclick: () => actions.edit(item) }, 'Not scheduled. Set dates')
+          : h('span', { className: 'unplanned' }, 'Not scheduled'));
       }
     }
     root.append(h('div', { className: `row ${row.kind}` }, label, track));
@@ -142,7 +151,7 @@ function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
     defs.append(marker);
   }
   overlay.append(defs);
-  const byId = new Map(rows.filter((r) => r.kind === 'item').map((r) => [r.item.id, r.item]));
+  const byId = new Map(rows.filter((r) => r.item).map((r) => [r.item.id, r.item]));
   for (const link of links) {
     const from = byId.get(link.predecessor);
     const to = byId.get(link.successor);
@@ -159,14 +168,12 @@ function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
       ? `M${x1} ${y1}H${out}V${y2}H${x2 - 1}`
       : `M${x1} ${y1}H${out}V${between}H${x2 - 10}V${y2}H${x2 - 1}`;
     overlay.append(svg('path', {
-      d,
-      class: `link d-${link.status}`, 'marker-end': `url(#arrow-${link.status})`,
+      d, class: `link d-${link.status}${link.status !== link.before ? ' moved' : ''}`, 'marker-end': `url(#arrow-${link.status})`,
       'data-from': from.id, 'data-to': to.id,
     }));
   }
 
-  const marker = h('div', { className: 'today', title: `Today, ${formatDay(now)}` });
-  marker.style.left = `${LABEL + (now - start) * dayWidth}px`;
+  const marker = place(h('div', { className: 'today', title: `Today, ${formatDay(now)}` }), LABEL + (now - start) * dayWidth);
   lines.style.left = `${LABEL}px`;
   root.prepend(lines);
   root.append(overlay, marker);
@@ -174,9 +181,7 @@ function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
   // Pointing at a bar brings out its own dependencies.
   const focus = (id) => {
     overlay.classList.toggle('focus', id != null);
-    for (const path of overlay.querySelectorAll('.link')) {
-      path.classList.toggle('on', path.dataset.from === id || path.dataset.to === id);
-    }
+    for (const path of overlay.querySelectorAll('.link')) path.classList.toggle('on', path.dataset.from === id || path.dataset.to === id);
   };
   root.addEventListener('pointerover', (e) => focus(e.target.closest('.bar')?.dataset.id ?? null));
   root.addEventListener('pointerleave', () => focus(null));
@@ -185,7 +190,70 @@ function grid(rows, links, { start, days, dayWidth, now, label: LABEL }) {
   return root;
 }
 
-function when(item) {
+/** A bar. Epics and features can be dragged to move them, or by the right edge to change the end. */
+function makeBar(item, isParent, actions, dayWidth) {
+  const classes = ['bar', `s-${item.stateCategory ?? 'Proposed'}`];
+  if (item.dateSource === 'sprint') classes.push('from-sprint');
+  if (isParent) classes.push('parent');
+  if (item.changed) classes.push('changed');
+  const text = h('span', {}, item.title);
+  if (!canEdit(item)) {
+    const link = h('a', { className: classes.join(' '), href: item.url, target: '_blank', rel: 'noreferrer', title: describe(item) }, text);
+    link.dataset.id = item.id;
+    return link;
+  }
+
+  classes.push('editable');
+  const handle = h('span', { className: 'resize', title: 'Drag to change the target date' });
+  const bar = h('div', {
+    className: classes.join(' '), role: 'button', tabIndex: 0,
+    title: `${describe(item)}\nDrag to move, or click to set dates.`, ariaLabel: `${item.title}, ${when(item)}. Change dates`,
+  }, text, handle);
+  bar.dataset.id = item.id;
+  bar.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      actions.edit(item);
+    }
+  });
+  bar.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    const resizing = down.target === handle;
+    const left = parseFloat(bar.style.left);
+    const width = parseFloat(bar.style.width);
+    let shift = 0;
+    let dragged = false;
+    bar.setPointerCapture(down.pointerId);
+    const move = (e) => {
+      const dx = e.clientX - down.clientX;
+      if (Math.abs(dx) > 4) dragged = true;
+      if (!dragged) return;
+      shift = Math.round(dx / dayWidth);
+      bar.classList.add('dragging');
+      if (resizing) bar.style.width = `${Math.max(dayWidth, width + shift * dayWidth)}px`;
+      else bar.style.left = `${left + shift * dayWidth}px`;
+      bar.title = `${formatDay(toDay(resizing ? item.start : addDays(item.start, shift)))} – ${formatDay(toDay(addDays(item.end, shift)))}`;
+    };
+    const up = (e) => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+      if (e.type === 'pointercancel') return actions.refresh();
+      if (!dragged) return actions.edit(item);
+      if (!shift) return actions.refresh();
+      const newStart = resizing ? item.start : addDays(item.start, shift);
+      const newEnd = addDays(item.end, shift);
+      actions.move(item, newStart, newEnd < newStart ? newStart : newEnd);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
+  return bar;
+}
+
+export function when(item) {
   if (!item.start) return 'Not scheduled';
   const range = item.start === item.end ? formatDay(toDay(item.start)) : `${formatDay(toDay(item.start))} – ${formatDay(toDay(item.end))}`;
   return item.sprint && item.dateSource === 'sprint' ? `${item.sprint}, ${range}` : range;
@@ -214,11 +282,14 @@ export function reason(dependency, byId) {
   }
 }
 
-export function dependencyTable(data, filter) {
-  const byId = new Map(data.items.map((i) => [i.id, i]));
-  const rows = data.dependencies
+const pill = (status, extra = '') => h('span', { className: `pill d-${status}${extra}` }, STATUS[status].label);
+
+export function dependencyTable(view, filter) {
+  const byId = new Map(view.items.map((i) => [i.id, i]));
+  const moved = (d) => (d.status !== d.before ? 0 : 1);
+  const rows = view.dependencies
     .filter((d) => filter === 'all' || d.status === filter)
-    .sort((a, b) => STATUS[a.status].order - STATUS[b.status].order || byId.get(a.successor).title.localeCompare(byId.get(b.successor).title));
+    .sort((a, b) => moved(a) - moved(b) || STATUS[a.status].order - STATUS[b.status].order || byId.get(a.successor).title.localeCompare(byId.get(b.successor).title));
   const td = (label, ...content) => { const c = h('td', {}, ...content); c.dataset.l = label; return c; };
   const cell = (item, label) => td(label,
     h('a', { href: item.url, target: '_blank', rel: 'noreferrer' }, item.title),
@@ -226,8 +297,8 @@ export function dependencyTable(data, filter) {
   if (!rows.length) return h('p', { className: 'empty' }, 'No dependencies match this filter.');
   return h('div', { className: 'scroll' }, h('table', { className: 'stack deps' },
     h('thead', {}, h('tr', {}, h('th', { className: 'status-col' }, 'Status'), h('th', {}, 'Needed first'), h('th', {}, 'Depends on it'), h('th', {}, 'Why'))),
-    h('tbody', {}, rows.map((d) => h('tr', {},
-      td('Status', h('span', { className: `pill d-${d.status}` }, STATUS[d.status].label)),
+    h('tbody', {}, rows.map((d) => h('tr', { className: d.status !== d.before ? 'moved' : '' },
+      td('Status', d.status !== d.before ? h('span', { className: 'change' }, pill(d.before, ' was'), ' → ', pill(d.status)) : pill(d.status)),
       cell(byId.get(d.predecessor), 'Needed first'),
       cell(byId.get(d.successor), 'Depends on it'),
       td('Why', reason(d, byId)))))));

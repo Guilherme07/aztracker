@@ -22,3 +22,17 @@ export const formatDay = (day) => short.format(day * DAY_MS);
 export const formatMonth = (day) => month.format(day * DAY_MS);
 export const dayOfMonth = (day) => new Date(day * DAY_MS).getUTCDate();
 export const weekday = (day) => new Date(day * DAY_MS).getUTCDay();
+export const fromDay = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+export const addDays = (date, days) => fromDay(toDay(date) + days);
+export const formatDate = (date) => (date ? formatDay(toDay(date)) : 'none');
+
+/** Opens a modal dialog built by `build(close)` and removes it once closed. */
+export function openDialog(className, build) {
+  const dialog = h('dialog', { className: `dialog ${className}` });
+  const close = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.append(...build(close, dialog).flat().filter(Boolean));
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}

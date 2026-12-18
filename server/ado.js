@@ -8,14 +8,14 @@ export const BATCH_SIZE = 200; // the most work items Azure DevOps returns in on
  * Calls Azure DevOps. `path` is relative to the organization URL, for example
  * "_apis/projects" or "{projectId}/_apis/wit/wiql". A body makes it a POST.
  */
-export async function call(config, path, { body, notFound } = {}) {
+export async function call(config, path, { body, notFound, method = body ? 'POST' : 'GET', contentType = 'application/json', write = false } = {}) {
   const headers = { Accept: 'application/json', Authorization: await authHeader(config) };
-  if (body) headers['Content-Type'] = 'application/json';
+  if (body) headers['Content-Type'] = contentType;
   let response;
   try {
     // Redirects are not followed: for a rejected token they lead to a sign-in page.
     response = await fetch(`${config.orgUrl}/${path}`, {
-      method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
+      method, headers, body: body && JSON.stringify(body),
       redirect: 'manual', signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
@@ -27,6 +27,18 @@ export async function call(config, path, { body, notFound } = {}) {
 
   const { status } = response;
   const isJson = response.headers.get('content-type')?.includes('json');
+  if (write && (status === 401 || status === 403)) {
+    throw new AppError('cannot_write', 'You are not allowed to change this work item.', config.auth === 'pat'
+      ? 'The token needs the "Work Items: Read & write" scope, and your account needs edit rights in the project.'
+      : 'Your account needs edit rights in this project.');
+  }
+  if (write && (status === 409 || status === 412)) {
+    throw new AppError('conflict', 'Someone changed this item in Azure DevOps after you loaded it.', 'Refresh the plan, check the new dates, and try again.');
+  }
+  if (write && status === 400 && isJson) {
+    const { message } = await response.json();
+    throw new AppError('rejected', 'Azure DevOps refused the change.', String(message ?? 'No reason was given.').slice(0, 300));
+  }
   if (status === 401 || status === 203 || (status >= 300 && status < 400)) {
     throw new AppError('unauthorized', 'Azure DevOps rejected the sign-in.', config.auth === 'pat'
       ? 'Check that the token was copied in full, has not expired, and was created for this organization.'
@@ -74,4 +86,21 @@ export async function currentUser(config) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Sets a work item's start and target dates. The revision check makes Azure DevOps
+ * refuse the change if the item was edited after the caller loaded it.
+ */
+export async function updateDates(config, { id, rev, start, end }) {
+  const body = [
+    { op: 'test', path: '/rev', value: rev },
+    { op: 'add', path: '/fields/Microsoft.VSTS.Scheduling.StartDate', value: `${start}T00:00:00Z` },
+    { op: 'add', path: '/fields/Microsoft.VSTS.Scheduling.TargetDate', value: `${end}T00:00:00Z` },
+  ];
+  const notFound = new AppError('not_found', 'This work item no longer exists.', 'Refresh the plan.');
+  const { body: item } = await call(config, `_apis/wit/workitems/${id}?api-version=7.1`, {
+    method: 'PATCH', body, contentType: 'application/json-patch+json', write: true, notFound,
+  });
+  return item.rev;
 }

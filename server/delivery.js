@@ -1,4 +1,7 @@
 import { BATCH_SIZE, call, listProjects } from './ado.js';
+import { dependencyStatus } from '../public/rules.js';
+
+export { dependencyStatus };
 
 const API = 'api-version=7.1';
 // Work item type categories are the same in every process, unlike type and state names.
@@ -8,7 +11,6 @@ const LEVELS = {
   'Microsoft.RequirementCategory': 'requirement',
   'Microsoft.BugCategory': 'bug',
 };
-const DONE = new Set(['Resolved', 'Completed']);
 const LINK = {
   parent: 'System.LinkTypes.Hierarchy-Reverse',
   successor: 'System.LinkTypes.Dependency-Forward',
@@ -83,19 +85,6 @@ export async function loadDelivery(config, projectIds) {
   };
 }
 
-/**
- * done: the predecessor is finished. unscheduled: either side has no dates.
- * late: the predecessor ends after its successor ends.
- * atRisk: the predecessor ends after its successor starts. ok: everything else.
- */
-export function dependencyStatus(predecessor, successor) {
-  if (DONE.has(predecessor.stateCategory)) return 'done';
-  if (!predecessor.end || !successor.start) return 'unscheduled';
-  if (predecessor.end > successor.end) return 'late';
-  if (predecessor.end >= successor.start) return 'atRisk';
-  return 'ok';
-}
-
 async function loadContext(config, project) {
   const [categories, iterations] = await Promise.all([
     call(config, `${project.id}/_apis/wit/workitemtypecategories?${API}`),
@@ -162,7 +151,7 @@ async function toItem(config, raw, project, ctx, external) {
 
   const parent = raw.relations?.find((r) => r.rel === LINK.parent);
   return {
-    id: raw.id, title: f['System.Title'], type, level, project: project.name, external,
+    id: raw.id, rev: raw.rev, title: f['System.Title'], type, level, project: project.name, external,
     state: f['System.State'], stateCategory: category,
     parentId: parent ? idFromUrl(parent.url) : null,
     sprint: sprint?.name ?? null, start, end, dateSource,

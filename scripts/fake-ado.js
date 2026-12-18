@@ -38,9 +38,9 @@ const ITEMS = [
 const DEPENDENCIES = [[2, 11], [3, 12], [5, 13], [4, 13], [14, 13], [20, 12]];
 
 const project = (id) => PROJECTS.find((p) => p.id === id);
-const itemUrl = (id) => `http://fake/org/${ITEMS.find((i) => i[0] === id)[1]}/_apis/wit/workItems/${id}`;
+const itemUrl = (id) => `http://fake/org/${ITEMS.find((i) => i[0] === id)[1]}/_apis/wit/workItems/${id}`; // projects never change
 
-function rawItem([id, projectId, type, title, state, parent, when]) {
+function rawItem([id, projectId, type, title, state, parent, when, rev = 1]) {
   const name = project(projectId).name;
   const fields = {
     'System.Id': id, 'System.TeamProject': name, 'System.WorkItemType': type, 'System.Title': title,
@@ -56,10 +56,13 @@ function rawItem([id, projectId, type, title, state, parent, when]) {
     ...DEPENDENCIES.filter(([p]) => p === id).map(([, s]) => ({ rel: 'System.LinkTypes.Dependency-Forward', url: itemUrl(s) })),
     ...DEPENDENCIES.filter(([, s]) => s === id).map(([p]) => ({ rel: 'System.LinkTypes.Dependency-Reverse', url: itemUrl(p) })),
   ];
-  return { id, fields, relations };
+  return { id, rev, fields, relations };
 }
 
 export function createFakeAdo() {
+  // Each fake has its own copy, so date updates don't leak between tests.
+  const items = ITEMS.map((item) => [...item]);
+  const find = (id) => items.find((i) => i[0] === id);
   return createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const json = (body, headers = {}) => response.writeHead(200, { 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(body));
@@ -80,7 +83,24 @@ export function createFakeAdo() {
     if (route === '_apis/connectionData') return json({ authenticatedUser: { providerDisplayName: 'Sample User' } });
     if (route === '_apis/wit/workitems') {
       const ids = url.searchParams.get('ids').split(',').map(Number);
-      return json({ value: ids.map((id) => ITEMS.find((i) => i[0] === id)).map((i) => (i ? rawItem(i) : null)) });
+      return json({ value: ids.map(find).map((i) => (i ? rawItem(i) : null)) });
+    }
+    const patch = route.match(/^_apis\/wit\/workitems\/(\d+)$/);
+    if (patch && request.method === 'PATCH') {
+      const item = find(Number(patch[1]));
+      if (!item) return response.writeHead(404).end();
+      if (request.headers['content-type'] !== 'application/json-patch+json') return response.writeHead(415).end();
+      let text = '';
+      for await (const chunk of request) text += chunk;
+      const ops = JSON.parse(text);
+      const rev = item[7] ?? 1;
+      if (ops.find((o) => o.op === 'test' && o.path === '/rev')?.value !== rev) {
+        return response.writeHead(412, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: 'TF26071: This work item has been changed by someone else since you opened it.' }));
+      }
+      const value = (field) => ops.find((o) => o.path === `/fields/Microsoft.VSTS.Scheduling.${field}`)?.value.slice(0, 10);
+      item[6] = [value('StartDate'), value('TargetDate')];
+      item[7] = rev + 1;
+      return json(rawItem(item));
     }
     if (scoped && route === '_apis/wit/workitemtypecategories') {
       return json({ value: Object.entries(TYPES).map(([type, referenceName]) => ({ referenceName, workItemTypes: [{ name: type }] })) });
