@@ -1,5 +1,6 @@
 import { h } from './dom.js';
 import { deliveryView, resetDelivery } from './delivery-page.js';
+import { podsView } from './pods-page.js';
 
 const main = document.querySelector('#main');
 const crumb = document.querySelector('#crumb');
@@ -115,15 +116,18 @@ function projectRow(project) {
 
 const VIEWS = {
   '#delivery': () => deliveryView({ connection: state.connection, render, head, failure, checkButton }),
+  '#pods': (sub) => podsView(sub, { render, head }),
   '#projects': projectsView,
   '#connection': connectionView,
 };
 
 function render() {
-  const route = Object.hasOwn(VIEWS, location.hash) ? location.hash : '#delivery';
+  // Routes look like #pods or #pods/<id>; the part after the slash goes to the view.
+  const [base, ...rest] = location.hash.split('/');
+  const route = Object.hasOwn(VIEWS, base) ? base : '#delivery';
   const focused = document.activeElement?.id;
   const scroll = main.scrollTop;
-  main.replaceChildren(...VIEWS[route]().flat().filter(Boolean));
+  main.replaceChildren(...VIEWS[route](decodeURIComponent(rest.join('/'))).flat().filter(Boolean));
   main.scrollTop = scroll;
   if (focused) document.getElementById(focused)?.focus();
 

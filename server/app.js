@@ -2,12 +2,13 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { currentUser, listProjects, updateDates } from './ado.js';
 import { loadDelivery } from './delivery.js';
+import { avatar, listTeams, teamMembers } from './teams.js';
 import { AppError } from './errors.js';
 import { isDate } from '../public/rules.js';
 
 const FILES = Object.fromEntries([
   ['/', 'index.html'], '/styles.css', '/app.js', '/dom.js', '/rules.js', '/plans.js', '/whatif.js',
-  '/delivery.js', '/delivery-page.js', '/icon.svg',
+  '/delivery.js', '/delivery-page.js', '/pods-model.js', '/pods-page.js', '/icon.svg',
 ].map((entry) => (Array.isArray(entry) ? entry : [entry, entry.slice(1)])));
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml' };
 const HEADERS = {
@@ -17,6 +18,8 @@ const HEADERS = {
   'Cache-Control': 'no-store',
 };
 const PROJECT_ID = /^[0-9a-z-]{1,64}$/i;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^\s@<>"]{1,100}@[^\s@<>"]{1,150}\.[^\s@<>"]{2,30}$/;
 const MAX_CHANGES = 100;
 const MAX_BODY = 64 * 1024;
 
@@ -81,6 +84,13 @@ const GET = {
     const ids = (query.get('projects') ?? '').split(',').filter((id) => PROJECT_ID.test(id)).slice(0, 50);
     return { status: 'ok', ...(await loadDelivery(await getConfig(), ids)) };
   }),
+  '/api/teams': (getConfig) => attempt(async () => ({ status: 'ok', teams: await listTeams(await getConfig()) })),
+  '/api/team-members': (getConfig, { query }) => attempt(async () => {
+    const project = query.get('project');
+    const team = query.get('team');
+    if (!GUID.test(project ?? '') || !GUID.test(team ?? '')) throw new AppError('bad_request', 'That team could not be found.', 'Choose a team from the list.');
+    return { status: 'ok', members: await teamMembers(await getConfig(), project, team) };
+  }),
 };
 
 const POST = {
@@ -118,6 +128,14 @@ export function createApp(getConfig) {
       }
       if (request.method !== 'GET') return send(405, 'text/plain', 'Method not allowed');
       if (Object.hasOwn(GET, url.pathname)) return sendJson(GET[url.pathname](getConfig, { query: url.searchParams }));
+      if (url.pathname === '/api/avatar') {
+        const id = url.searchParams.get('id');
+        const email = url.searchParams.get('email');
+        const valid = id ? GUID.test(id) : EMAIL.test(email ?? '');
+        const image = valid ? await avatar(await getConfig(), id ? { id } : { email }).catch(() => null) : null;
+        if (!image) return send(404, 'text/plain', 'No picture');
+        return response.writeHead(200, { ...HEADERS, 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600' }).end(image.bytes);
+      }
 
       const file = Object.hasOwn(FILES, url.pathname) && FILES[url.pathname];
       if (!file) return send(404, 'text/plain', 'Not found');

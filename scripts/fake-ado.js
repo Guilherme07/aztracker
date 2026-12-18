@@ -34,6 +34,20 @@ const ITEMS = [
   [15, 'p2', 'Bug', 'Menu flickers on resize', 'Active', 12, 'Sprint 3'],
   [20, 'p3', 'Feature', 'Usage data export', 'Active', null, 'Sprint 3'],
 ];
+// Teams and people. Project ids here are GUIDs, as in Azure DevOps.
+const TEAMS = [
+  { id: 'aaaaaaaa-0000-4000-8000-000000000001', name: 'Platform Services Team', projectId: 'bbbbbbbb-0000-4000-8000-000000000001', projectName: 'Platform Services' },
+  { id: 'aaaaaaaa-0000-4000-8000-000000000002', name: 'Customer App Team', projectId: 'bbbbbbbb-0000-4000-8000-000000000002', projectName: 'Customer App', description: 'Web and mobile.' },
+];
+const PEOPLE = [
+  { id: 'cccccccc-0000-4000-8000-000000000001', displayName: 'Ana Souza', uniqueName: 'ana.souza@example.com', teams: [0, 1] },
+  { id: 'cccccccc-0000-4000-8000-000000000002', displayName: 'Bruno Lima', uniqueName: 'bruno.lima@example.com', teams: [0] },
+  { id: 'cccccccc-0000-4000-8000-000000000003', displayName: 'Carla Dias', uniqueName: 'carla.dias@example.com', teams: [1], svgPicture: true },
+  { id: 'cccccccc-0000-4000-8000-000000000004', displayName: '[Platform Services]\\Readers', uniqueName: 'vstfs:///Classification/TeamProject/x\\Readers', teams: [0], isContainer: true },
+];
+// A 1x1 transparent PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
 // [predecessor, successor]
 const DEPENDENCIES = [[2, 11], [3, 12], [5, 13], [4, 13], [14, 13], [20, 12]];
 
@@ -79,6 +93,24 @@ export function createFakeAdo() {
     if (route === '_apis/projects') {
       // Two pages, to exercise continuation tokens.
       return url.searchParams.get('continuationToken') ? json({ value: PROJECTS.slice(2) }) : json({ value: PROJECTS.slice(0, 2) }, { 'x-ms-continuationtoken': '2' });
+    }
+    if (org === 'vssps' && parts.slice(2).join('/') === '_apis/identities') {
+      const email = url.searchParams.get('filterValue')?.toLowerCase();
+      return json({ value: PEOPLE.filter((p) => p.uniqueName === email).map(({ id }) => ({ id })) });
+    }
+    if (route === '_apis/teams') return json({ value: TEAMS.slice(Number(url.searchParams.get('$skip') ?? 0)) });
+    const members = route.match(/^_apis\/projects\/([^/]+)\/teams\/([^/]+)\/members$/);
+    if (members) {
+      const index = TEAMS.findIndex((t) => t.projectId === members[1] && t.id === members[2]);
+      if (index < 0) return response.writeHead(404).end();
+      const list = PEOPLE.filter((p) => p.teams.includes(index)).map(({ id, displayName, uniqueName, isContainer }) => ({ identity: { id, displayName, uniqueName, ...(isContainer ? { isContainer } : {}) } }));
+      return json({ value: list.slice(Number(url.searchParams.get('$skip') ?? 0)) });
+    }
+    if (route === '_api/_common/identityImage') {
+      const person = PEOPLE.find((p) => p.id === url.searchParams.get('id'));
+      if (!person) return response.writeHead(404).end();
+      if (person.svgPicture) return response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+      return response.writeHead(200, { 'Content-Type': 'image/png' }).end(PNG);
     }
     if (route === '_apis/connectionData') return json({ authenticatedUser: { providerDisplayName: 'Sample User' } });
     if (route === '_apis/wit/workitems') {

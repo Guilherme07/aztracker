@@ -8,13 +8,13 @@ export const BATCH_SIZE = 200; // the most work items Azure DevOps returns in on
  * Calls Azure DevOps. `path` is relative to the organization URL, for example
  * "_apis/projects" or "{projectId}/_apis/wit/wiql". A body makes it a POST.
  */
-export async function call(config, path, { body, notFound, method = body ? 'POST' : 'GET', contentType = 'application/json', write = false } = {}) {
+export async function call(config, path, { body, notFound, method = body ? 'POST' : 'GET', contentType = 'application/json', write = false, base = config.orgUrl } = {}) {
   const headers = { Accept: 'application/json', Authorization: await authHeader(config) };
   if (body) headers['Content-Type'] = contentType;
   let response;
   try {
     // Redirects are not followed: for a rejected token they lead to a sign-in page.
-    response = await fetch(`${config.orgUrl}/${path}`, {
+    response = await fetch(`${base}/${path}`, {
       method, headers, body: body && JSON.stringify(body),
       redirect: 'manual', signal: AbortSignal.timeout(30_000),
     });
