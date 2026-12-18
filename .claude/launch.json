@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "aztracker", "runtimeExecutable": "node", "runtimeArgs": ["server/index.js"], "port": 4310 },
+    { "name": "aztracker-demo", "runtimeExecutable": "node", "runtimeArgs": ["scripts/demo.js"], "port": 4311 }
+  ]
+}

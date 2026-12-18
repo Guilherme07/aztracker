@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AzTracker</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#delivery"><img src="/icon.svg" alt="" width="24" height="24">AzTracker</a>
+    <span class="crumb" id="crumb"></span>
+    <span class="status" id="status" role="status"></span>
+  </header>
+  <nav class="sidebar" aria-label="Main">
+    <a href="#delivery">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h7M6 10h8M9 15h8"/></svg>Delivery
+    </a>
+    <a href="#projects">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h5l1.5 2H17v8H3z"/></svg>Projects
+    </a>
+    <a href="#connection">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 11.5l3-3M9 6l1.6-1.6a3.5 3.5 0 015 5L14 11M11 14l-1.6 1.6a3.5 3.5 0 01-5-5L6 9"/></svg>Connection
+    </a>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
